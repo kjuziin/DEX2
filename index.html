@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Ubuntu Web Desktop — Advanced (single-file)</title>
+  <link href="https://fonts.googleapis.com/css2?family=Ubuntu:wght@300;400;700&display=swap" rel="stylesheet">
+  <style>
+    :root{
+      --bg:#2c2c2f; /* dark desktop */
+      --panel:#3b3b3f;
+      --accent:#dd4814; /* orange */
+      --alt:#77216f; /* purple */
+      --glass: rgba(255,255,255,0.03);
+      --text:#e6e6e6;
+      --shadow: 0 6px 18px rgba(0,0,0,0.6);
+      font-family: 'Ubuntu', system-ui, -apple-system, 'Segoe UI', Roboto, "Helvetica Neue", Arial;
+      -webkit-font-smoothing:antialiased;
+      -moz-osx-font-smoothing:grayscale;
+    }
+    html,body{height:100%;margin:0;background:linear-gradient(180deg,var(--bg),#1f1f22);color:var(--text);overflow:hidden}
+    /* Top bar */
+    .topbar{position:fixed;left:0;right:0;top:0;height:44px;background:linear-gradient(180deg,var(--panel),rgba(0,0,0,0.2));display:flex;align-items:center;justify-content:space-between;padding:0 12px;z-index:999;backdrop-filter: blur(6px);box-shadow:var(--shadow)}
+    .topbar .title{font-weight:700}
+    .clock{font-variant-numeric:tabular-nums}
+    /* Workspaces */
+    .workspaces{position:fixed;left:12px;bottom:72px;display:flex;gap:8px;z-index:900}
+    .ws-btn{width:46px;height:36px;background:var(--glass);border-radius:8px;display:flex;align-items:center;justify-content:center;cursor:pointer;border:1px solid rgba(255,255,255,0.03)}
+    .ws-btn.active{box-shadow:0 6px 18px rgba(0,0,0,0.6),0 0 0 3px rgba(119,33,111,0.08);border-color:rgba(255,255,255,0.06)}
+    /* Launcher */
+    .launcher{position:fixed;left:50%;transform:translateX(-50%);bottom:12px;height:56px;display:flex;gap:12px;padding:8px 12px;border-radius:14px;background:linear-gradient(180deg,rgba(255,255,255,0.02),rgba(0,0,0,0.25));box-shadow:var(--shadow);align-items:center;z-index:900}
+    .icon{width:48px;height:48px;border-radius:10px;background:var(--glass);display:flex;align-items:center;justify-content:center;font-weight:700;cursor:pointer;border:1px solid rgba(255,255,255,0.04)}
+    /* Desktop area */
+    .desktop{position:absolute;inset:44px 0 0 0;overflow:hidden}
+    .desktop .grid{position:absolute;inset:0;background-image:radial-gradient(circle at 10% 10%, rgba(255,255,255,0.02) 0, transparent 20%), repeating-linear-gradient(135deg, rgba(255,255,255,0.01) 0 1px, transparent 1px 40px);}
+
+    /* Window */
+    .window{position:absolute;min-width:200px;min-height:120px;background:linear-gradient(180deg,rgba(255,255,255,0.02),rgba(0,0,0,0.08));border-radius:10px;box-shadow:var(--shadow);border:1px solid rgba(255,255,255,0.04);overflow:hidden;display:flex;flex-direction:column;touch-action:none}
+    .titlebar{display:flex;align-items:center;gap:8px;padding:6px 8px;background:linear-gradient(180deg,rgba(255,255,255,0.02),rgba(0,0,0,0.04));cursor:grab}
+    .titlebar .controls{margin-left:auto;display:flex;gap:6px}
+    .btn{width:32px;height:28px;border-radius:6px;display:flex;align-items:center;justify-content:center;cursor:pointer;background:transparent;border:1px solid transparent}
+    .titlebar .name{font-weight:600}
+    .content{flex:1;padding:8px;overflow:auto}
+    textarea{width:100%;height:100%;box-sizing:border-box;border:0;background:transparent;color:var(--text);resize:none;font-family:inherit}
+
+    /* minimized bar */
+    .minibar{position:fixed;left:12px;bottom:12px;display:flex;gap:6px;align-items:center;z-index:1000}
+    .minibar .mini{width:120px;height:36px;background:var(--glass);border-radius:8px;padding:6px 10px;display:flex;align-items:center;gap:8px;cursor:pointer}
+
+    /* simple responsive tweaks for iPhone */
+    @media (max-width:600px){
+      .icon{width:44px;height:44px}
+      .launcher{bottom:8px}
+      .topbar{height:48px}
+    }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="title">Ubuntu Web Desktop (Advanced)</div>
+    <div class="clock" id="clock">--:--:--</div>
+  </div>
+
+  <div class="desktop" id="desktop">
+    <div class="grid"></div>
+  </div>
+
+  <div class="workspaces" id="workspaces"></div>
+  <div class="launcher" id="launcher"></div>
+  <div class="minibar" id="minibar"></div>
+
+  <template id="window-template">
+    <div class="window" data-wid>
+      <div class="titlebar" data-drag>
+        <div class="name" data-name>App</div>
+        <div class="controls">
+          <button class="btn" data-min>_</button>
+          <button class="btn" data-max>⬜</button>
+          <button class="btn" data-close>✕</button>
+        </div>
+      </div>
+      <div class="content" data-content></div>
+    </div>
+  </template>
+
+  <template id="icon-template">
+    <div class="icon" data-app></div>
+  </template>
+
+  <script>
+  // Basic utilities
+  const $ = s => document.querySelector(s);
+  const $$ = s => Array.from(document.querySelectorAll(s));
+
+  // State
+  const STATE_KEY = 'uwd_state_v2';
+  let state = {
+    workspaces: [[],[],[]], // 3 workspaces, each holds window objects
+    activeWS: 0,
+    z: 1,
+  };
+
+  // Load state
+  try{ const raw = localStorage.getItem(STATE_KEY); if(raw) state = JSON.parse(raw);}catch(e){console.warn(e)}
+
+  // Apps definitions
+  const APPS = [
+    {id:'editor',name:'Editor',icon:'E',create: createEditor},
+    {id:'terminal',name:'Terminal',icon:'T',create: createTerminal},
+    {id:'browser',name:'Browser',icon:'B',create: createBrowser},
+  ];
+
+  // Init UI
+  const desktop = $('#desktop');
+  const launcher = $('#launcher');
+  const workspacesEl = $('#workspaces');
+  const minibar = $('#minibar');
+
+  function saveState(){ try{localStorage.setItem(STATE_KEY, JSON.stringify(state));}catch(e){console.warn('save failed',e)} }
+
+  // Clock
+  function tick(){ const d=new Date(); $('#clock').textContent = d.toLocaleTimeString(); }
+  setInterval(tick,1000); tick();
+
+  // Build workspaces buttons
+  function renderWorkspaces(){ workspacesEl.innerHTML=''; state.workspaces.forEach((ws, i)=>{
+    const btn = document.createElement('div'); btn.className='ws-btn'+(i===state.activeWS? ' active':'' ); btn.textContent = i+1; btn.onclick = ()=>switchWorkspace(i); workspacesEl.appendChild(btn);
+  })}
+
+  function switchWorkspace(i){ // hide current windows, show new ones
+    state.activeWS = i; renderWorkspaces(); renderAllWindows(); saveState(); }
+
+  // Launcher
+  function renderLauncher(){ launcher.innerHTML=''; APPS.forEach(a=>{
+    const el = document.createElement('div'); el.className='icon'; el.textContent = a.icon; el.title = a.name; el.onclick = ()=>openApp(a.id); launcher.appendChild(el);
+  })}
+
+  // Windows create/render
+  function createWindow(appId, titleHtml, contentEl){
+    const tpl = document.getElementById('window-template').content.cloneNode(true);
+    const win = tpl.querySelector('[data-wid]');
+    const drag = win.querySelector('[data-drag]');
+    win.style.left = (50 + Math.random()*40) + 'px';
+    win.style.top = (80 + Math.random()*40) + 'px';
+    win.style.width = '520px'; win.style.height = '320px';
+    win.style.zIndex = ++state.z;
+    win.dataset.app = appId;
+    win.querySelector('[data-name]').innerHTML = titleHtml||appId;
+    const content = win.querySelector('[data-content]'); content.appendChild(contentEl);
+
+    // Controls
+    win.querySelector('[data-close]').addEventListener('click', ()=>closeWindow(win));
+    win.querySelector('[data-min]').addEventListener('click', ()=>minimizeWindow(win));
+    win.querySelector('[data-max]').addEventListener('click', ()=>toggleMax(win));
+
+    // Drag
+    makeDraggable(win, drag);
+    // Resize via CSS - let users pinch to resize on iPhone (note: mobile support varies)
+    win.style.resize='both'; win.style.overflow='auto';
+
+    // Add to state
+    state.workspaces[state.activeWS].push(serializableWindow(win));
+    renderAllWindows(); saveState();
+  }
+
+  function serializableWindow(win){ // capture minimal state
+    return {id: 'w_'+Date.now()+'_'+Math.floor(Math.random()*999), app: win.dataset.app||'app', left: win.style.left, top: win.style.top, width: win.style.width, height: win.style.height, title: win.querySelector('[data-name]')?.innerHTML||'', z: Number(win.style.zIndex)};
+  }
+
+  function renderAllWindows(){ // clear desktop and re-create windows for active workspace
+    desktop.querySelectorAll('.window').forEach(n=>n.remove()); minibar.innerHTML=''; const ws = state.workspaces[state.activeWS] || [];
+    ws.forEach(wdata=>{
+      const app = APPS.find(a=>a.id===wdata.app) || APPS[0];
+      const contentEl = app.create({restore:wdata});
+      const tpl = document.getElementById('window-template').content.cloneNode(true);
+      const win = tpl.querySelector('[data-wid]');
+      const drag = win.querySelector('[data-drag]');
+      win.style.left = wdata.left || '80px'; win.style.top = wdata.top || '80px';
+      win.style.width = wdata.width || '520px'; win.style.height = wdata.height || '320px';
+      win.style.zIndex = wdata.z || ++state.z;
+      win.dataset.app = wdata.app;
+      win.querySelector('[data-name]').innerHTML = wdata.title || app.name;
+      win.querySelector('[data-content]').appendChild(contentEl);
+      win.querySelector('[data-close]').addEventListener('click', ()=>closeWindow(win));
+      win.querySelector('[data-min]').addEventListener('click', ()=>minimizeWindow(win));
+      win.querySelector('[data-max]').addEventListener('click', ()=>toggleMax(win));
+      makeDraggable(win, drag);
+      win.style.resize='both'; win.style.overflow='auto';
+      desktop.appendChild(win);
+
+      // minibar item
+      const mini = document.createElement('div'); mini.className='mini'; mini.innerHTML = '<strong>'+app.name+'</strong>'; mini.onclick = ()=>{ restoreFromMin(win); };
+      minibar.appendChild(mini);
+
+      // focus on touch/click
+      win.addEventListener('pointerdown', ()=>{ win.style.zIndex = ++state.z; saveState(); });
+    });
+  }
+
+  function findWindowElement(winSelector){ return desktop.querySelector(winSelector); }
+
+  function closeWindow(win){ // remove from state
+    const ws = state.workspaces[state.activeWS];
+    const idx = ws.findIndex(w=>w.title===win.querySelector('[data-name]').innerHTML && w.app===win.dataset.app);
+    if(idx>-1) ws.splice(idx,1);
+    win.remove(); renderAllWindows(); saveState(); }
+
+  function minimizeWindow(win){ win.style.display='none'; renderAllWindows(); saveState(); }
+  function restoreFromMin(win){ win.style.display='flex'; win.style.zIndex = ++state.z; saveState(); }
+  function toggleMax(win){ if(win.dataset.max==='1'){ win.dataset.max='0'; win.style.left = win.dataset._left; win.style.top = win.dataset._top; win.style.width = win.dataset._width; win.style.height = win.dataset._height; }
+    else{ win.dataset.max='1'; win.dataset._left = win.style.left; win.dataset._top = win.style.top; win.dataset._width = win.style.width; win.dataset._height = win.style.height; win.style.left='8px'; win.style.top='56px'; win.style.width = (window.innerWidth-16)+'px'; win.style.height = (window.innerHeight-64)+'px'; }
+    saveState(); }
+
+  // Draggable
+  function makeDraggable(win, handle){
+    let ox=0,oy=0,dx=0,dy=0,dragging=false;
+    handle.addEventListener('pointerdown', e=>{ dragging=true; handle.setPointerCapture(e.pointerId); ox = e.clientX; oy = e.clientY; handle.style.cursor='grabbing'; win.style.zIndex = ++state.z; });
+    window.addEventListener('pointermove', e=>{ if(!dragging) return; dx = e.clientX - ox; dy = e.clientY - oy; win.style.left = (win.offsetLeft + dx) + 'px'; win.style.top = (win.offsetTop + dy) + 'px'; ox = e.clientX; oy = e.clientY; });
+    window.addEventListener('pointerup', e=>{ if(!dragging) return; dragging=false; handle.releasePointerCapture(e.pointerId); handle.style.cursor='grab'; // update state
+      updateWindowState(win); saveState(); });
+  }
+
+  function updateWindowState(win){ const ws = state.workspaces[state.activeWS]; const title = win.querySelector('[data-name]').innerHTML; const idx = ws.findIndex(w=>w.title===title && w.app===win.dataset.app); const data = {app: win.dataset.app, title: title, left: win.style.left, top: win.style.top, width: win.style.width, height: win.style.height, z: Number(win.style.zIndex)};
+    if(idx>-1) ws[idx] = data; else ws.push(data);
+  }
+
+  // App factories
+  function createEditor({restore}){
+    const ta = document.createElement('textarea'); ta.placeholder='Start typing...'; ta.value = restore?.text||'';
+    ta.addEventListener('input', ()=>{ updateWindowState(ta.closest('.window')); saveState(); });
+    return ta;
+  }
+
+  function createBrowser({restore}){
+    const wrap = document.createElement('div'); wrap.style.height='100%';
+    const form = document.createElement('div'); form.style.display='flex'; form.style.gap='8px'; form.style.marginBottom='8px';
+    const input = document.createElement('input'); input.placeholder='https://example.com'; input.style.flex='1'; input.style.padding='6px';
+    const btn = document.createElement('button'); btn.textContent='Open'; btn.style.padding='6px 8px';
+    form.appendChild(input); form.appendChild(btn);
+    const ifr = document.createElement('iframe'); ifr.style.width='100%'; ifr.style.height='calc(100% - 44px)'; ifr.style.border='1px solid rgba(255,255,255,0.03)';
+    btn.onclick = ()=>{ let url = input.value.trim(); if(!/^https?:\/\//.test(url)) url = 'https://'+url; ifr.src = url; }
+    wrap.appendChild(form); wrap.appendChild(ifr);
+    return wrap;
+  }
+
+  function createTerminal({restore}){
+    const wrap = document.createElement('div'); wrap.style.height='100%';
+    const ta = document.createElement('textarea'); ta.style.height='100%'; ta.readOnly=true; ta.value = 'Simple simulated terminal. Type `help` in the small input below.\n';
+    const input = document.createElement('input'); input.placeholder='comando'; input.style.width='100%'; input.addEventListener('keydown', e=>{ if(e.key==='Enter'){ const cmd = input.value.trim(); executeCmd(cmd, ta); input.value=''; } });
+    wrap.appendChild(ta); wrap.appendChild(input);
+    return wrap;
+  }
+
+  function executeCmd(cmd, outEl){ outEl.value += '\n$ '+cmd+'\n'; if(cmd==='help') outEl.value += 'Available: help, date, echo, clear\n'; else if(cmd==='date') outEl.value += new Date().toString() + '\n'; else if(cmd.startsWith('echo ')) outEl.value += cmd.slice(5)+'\n'; else if(cmd==='clear') outEl.value=''; else outEl.value += 'command not found\n'; outEl.scrollTop = outEl.scrollHeight; }
+
+  // Open app by id
+  function openApp(id){ const app = APPS.find(a=>a.id===id); if(!app) return; const content = app.create({}); createWindow(id, app.name, content); }
+
+  // Keyboard shortcuts: Ctrl+Alt+Left/Right to switch workspace, Alt+1..3 to open apps
+  window.addEventListener('keydown', e=>{
+    if(e.altKey && !e.ctrlKey && !e.metaKey){ if(e.key>='1' && e.key<='3'){ const idx = Number(e.key)-1; state.activeWS = idx; renderWorkspaces(); renderAllWindows(); saveState(); } }
+    if(e.ctrlKey && e.altKey){ if(e.key==='ArrowLeft'){ state.activeWS = Math.max(0,state.activeWS-1); renderWorkspaces(); renderAllWindows(); saveState(); } if(e.key==='ArrowRight'){ state.activeWS = Math.min(state.workspaces.length-1,state.activeWS+1); renderWorkspaces(); renderAllWindows(); saveState(); } }
+  });
+
+  // Touch gesture: swipe left/right on desktop to change workspace
+  let txStart=null; desktop.addEventListener('touchstart', e=>{ if(e.touches.length===1) txStart = e.touches[0].clientX; });
+  desktop.addEventListener('touchend', e=>{ if(txStart==null) return; const txEnd = (e.changedTouches[0]||{}).clientX||0; const dx = txEnd - txStart; if(dx>60) { state.activeWS = Math.max(0,state.activeWS-1); renderWorkspaces(); renderAllWindows(); saveState(); } else if(dx<-60){ state.activeWS = Math.min(state.workspaces.length-1,state.activeWS+1); renderWorkspaces(); renderAllWindows(); saveState(); } txStart=null; });
+
+  // Initial render
+  renderWorkspaces(); renderLauncher(); renderAllWindows();
+
+  // If no windows in any workspace, create one of each on first run
+  if(state.workspaces.every(w=>w.length===0)){
+    state.workspaces[0].push({app:'editor',title:'Notas',left:'60px',top:'80px',width:'480px',height:'300px',z:1});
+    state.workspaces[1].push({app:'browser',title:'Navegador',left:'80px',top:'80px',width:'640px',height:'380px',z:2});
+    state.workspaces[2].push({app:'terminal',title:'Terminal',left:'100px',top:'100px',width:'520px',height:'300px',z:3});
+    saveState(); renderAllWindows();
+  }
+
+  // PWA install hint: prompt the user
+  let deferredPrompt;
+  window.addEventListener('beforeinstallprompt', (e)=>{ e.preventDefault(); deferredPrompt = e; // show a small hint in launcher
+    const p = document.createElement('div'); p.className='icon'; p.textContent='+'; p.title='Install'; p.onclick = async ()=>{ deferredPrompt.prompt(); const choice = await deferredPrompt.userChoice; deferredPrompt = null; p.remove(); }
+    launcher.appendChild(p);
+  });
+
+  // Quick-save of window sizes on resize
+  window.addEventListener('resize', ()=>{ Array.from(desktop.querySelectorAll('.window')).forEach(updateWindowState); saveState(); });
+
+  // Expose some debugging helpers
+  window.__uwd = { state, openApp, saveState };
+  </script>
+</body>
+</html>
